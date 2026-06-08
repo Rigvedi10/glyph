@@ -1,0 +1,15 @@
+# Secrets — never commit
+pat
+*.pat
+*.token
+.env
+
+# Runtime workspace output (user documents / extractions — not source)
+pdfs/
+extractions/
+approved/
+rejected/
+
+# Editor / tooling
+.claude/
+.DS_Store

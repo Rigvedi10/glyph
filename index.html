@@ -1,0 +1,1087 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<!-- onnxruntime-web's WASM glue uses new Function(); permit eval/wasm explicitly. -->
+<meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' data: blob:; script-src * 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data: blob:; worker-src * blob: data:; connect-src *;" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Glyph — Local Document Extractor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,900&family=Spline+Sans+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #0c0a09;
+    --panel: #1a1614;
+    --panel-2: #221d1a;
+    --ink: #f5efe7;
+    --ink-dim: #a89e90;
+    --line: #36302b;
+    --amber: #e8a33d;
+    --amber-deep: #c97e1f;
+    --green: #7fb069;
+    --red: #d9534f;
+    --blue: #6ba3c9;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background:
+      radial-gradient(1200px 600px at 80% -10%, rgba(232,163,61,0.08), transparent 60%),
+      radial-gradient(900px 500px at 0% 110%, rgba(107,163,201,0.06), transparent 60%),
+      var(--bg);
+    color: var(--ink);
+    font-family: "Spline Sans Mono", ui-monospace, monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .grain { position: fixed; inset: 0; pointer-events: none; opacity: 0.035; z-index: 999;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+  header {
+    display: flex; align-items: baseline; justify-content: space-between;
+    padding: 22px 32px; border-bottom: 1px solid var(--line);
+  }
+  .brand { font-family: "Fraunces", serif; font-weight: 900; font-size: 30px; letter-spacing: -0.5px; }
+  .brand span { color: var(--amber); }
+  .tag { color: var(--ink-dim); font-size: 12px; }
+
+  .layout { display: grid; grid-template-columns: 340px 1fr; gap: 0; height: calc(100vh - 78px); }
+  .sidebar { border-right: 1px solid var(--line); padding: 24px; overflow-y: auto; }
+  .main { padding: 24px 32px; overflow-y: auto; }
+
+  .label { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--amber); margin-bottom: 10px; }
+  .block { margin-bottom: 28px; }
+
+  select, button, textarea, input {
+    font-family: inherit; font-size: 13px; color: var(--ink);
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; width: 100%;
+  }
+  select:focus, textarea:focus, input:focus { outline: 1px solid var(--amber); }
+  button { cursor: pointer; transition: 0.15s; font-weight: 600; }
+  button:hover:not(:disabled) { border-color: var(--amber); color: var(--amber); }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-primary { background: var(--amber); color: #1a1614; border-color: var(--amber); }
+  .btn-primary:hover:not(:disabled) { background: var(--amber-deep); color: #1a1614; border-color: var(--amber-deep); }
+
+  .status-pill { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-dim); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-dim); }
+  .dot.loading { background: var(--amber); animation: pulse 1s infinite; }
+  .dot.ready { background: var(--green); }
+  .dot.error { background: var(--red); }
+  @keyframes pulse { 50% { opacity: 0.3; } }
+
+  .schema-row { display: grid; grid-template-columns: 1fr 110px 28px; gap: 8px; margin-bottom: 8px; align-items: center; }
+  .schema-row input { padding: 8px 10px; }
+  .schema-row .x { background: transparent; border: none; color: var(--ink-dim); width: auto; padding: 4px; }
+  .schema-row .x:hover { color: var(--red); }
+
+  .dropzone {
+    border: 2px dashed var(--line); border-radius: 14px; padding: 48px 24px; text-align: center;
+    color: var(--ink-dim); transition: 0.2s; cursor: pointer; margin-bottom: 24px;
+  }
+  .dropzone.hot { border-color: var(--amber); background: rgba(232,163,61,0.05); color: var(--ink); }
+  .dropzone h3 { font-family: "Fraunces", serif; font-weight: 600; font-size: 20px; color: var(--ink); margin-bottom: 6px; }
+
+  .queue { display: flex; flex-direction: column; gap: 10px; }
+  .doc-card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  }
+  .doc-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+  .doc-name { flex: 1; font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 11px; padding: 3px 9px; border-radius: 20px; border: 1px solid var(--line); }
+  .badge.queued { color: var(--ink-dim); }
+  .badge.processing { color: var(--amber); border-color: var(--amber); }
+  .badge.done { color: var(--green); border-color: var(--green); }
+  .badge.failed { color: var(--red); border-color: var(--red); }
+  .doc-body { border-top: 1px solid var(--line); padding: 14px; background: var(--panel-2); }
+  .doc-body pre {
+    font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--ink);
+    max-height: 320px; overflow-y: auto;
+  }
+  .json-key { color: var(--amber); }
+  .json-str { color: var(--green); }
+  .json-num { color: var(--blue); }
+  .json-null { color: var(--ink-dim); }
+
+  .bar { display: flex; gap: 10px; margin-bottom: 18px; align-items: center; flex-wrap: wrap; }
+  .bar .grow { flex: 1; }
+  .stat { font-size: 12px; color: var(--ink-dim); }
+  .stat b { color: var(--ink); }
+
+  .progress { height: 3px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  .progress > div { height: 100%; background: var(--amber); width: 0%; transition: width 0.3s; }
+  details summary { cursor: pointer; color: var(--ink-dim); font-size: 12px; margin-bottom: 8px; }
+  .hint { font-size: 11px; color: var(--ink-dim); margin-top: 6px; line-height: 1.4; }
+  .add-field { background: transparent; border: 1px dashed var(--line); color: var(--ink-dim); margin-top: 4px; }
+  .add-field:hover { color: var(--amber); }
+
+  /* Tabs */
+  .tabs { display: flex; gap: 4px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+  .tab { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+    width: auto; padding: 10px 16px; color: var(--ink-dim); font-weight: 600; }
+  .tab:hover:not(:disabled) { color: var(--ink); }
+  .tab.active { color: var(--amber); border-bottom-color: var(--amber); }
+  .tab .count { font-size: 11px; opacity: 0.8; }
+  .view { display: none; }
+  .view.active { display: block; }
+
+  /* Workspace bar */
+  .ws-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 12px; margin-bottom: 16px; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--panel); font-size: 12px; color: var(--ink-dim); }
+  .ws-bar b { color: var(--ink); }
+  .ws-bar button { width: auto; padding: 7px 12px; }
+
+  /* Review */
+  .review-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    overflow: hidden; margin-bottom: 16px; }
+  .review-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .review-head .doc-name { flex: 1; }
+  .review-body { display: grid; grid-template-columns: 1fr 1fr; gap: 0; min-height: 420px; }
+  .review-pdf { border-right: 1px solid var(--line); background: #000; }
+  .review-pdf iframe, .review-pdf embed { width: 100%; height: 100%; min-height: 420px; border: none; }
+  .review-pdf .nopdf { padding: 24px; color: var(--ink-dim); font-size: 12px; }
+  .review-json { padding: 14px; background: var(--panel-2); overflow: auto; max-height: 560px; }
+  .review-json pre { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .review-actions { display: flex; gap: 10px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  .review-actions button { width: auto; padding: 9px 18px; }
+  .btn-approve { background: var(--green); color: #10140e; border-color: var(--green); }
+  .btn-approve:hover:not(:disabled) { background: #6c9a58; color: #10140e; border-color: #6c9a58; }
+  .btn-reject { background: transparent; border-color: var(--red); color: var(--red); }
+  .btn-reject:hover:not(:disabled) { background: var(--red); color: #fff; }
+  .empty-note { color: var(--ink-dim); font-size: 13px; padding: 40px 12px; text-align: center; }
+
+  /* Result tables (Review) */
+  .tbl-title { font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--amber);
+    margin: 16px 0 6px; }
+  .tbl-title:first-child { margin-top: 0; }
+  .rtbl { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 6px; }
+  .rtbl th, .rtbl td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top;
+    word-break: break-word; }
+  .rtbl thead th { background: var(--panel); color: var(--amber); font-weight: 600; white-space: nowrap; }
+  .rtbl.kv th { background: var(--panel); color: var(--ink-dim); font-weight: 500; width: 42%; white-space: nowrap; }
+  .rtbl td { color: var(--ink); }
+  .rtbl td.blank { color: var(--ink-dim); }
+  .tbl-empty { font-size: 12px; color: var(--ink-dim); margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<div class="grain"></div>
+<header>
+  <div>
+    <div class="brand">Glyph<span>.</span></div>
+    <div class="tag">on-device document extraction · nothing leaves your machine</div>
+  </div>
+  <div class="status-pill"><span class="dot" id="gpuDot"></span><span id="gpuText">checking WebGPU…</span></div>
+</header>
+
+<div class="layout">
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="block">
+      <div class="label">Model</div>
+      <select id="modelSelect"></select>
+      <div class="status-pill" style="margin-top:10px;"><span class="dot" id="modelDot"></span><span id="modelText">not loaded</span></div>
+      <div class="progress" id="loadProgWrap" style="display:none;"><div id="loadProg"></div></div>
+      <button class="btn-primary" id="loadBtn" style="margin-top:12px;">Load model</button>
+      <div class="hint" id="modelHint"></div>
+    </div>
+
+    <div class="block">
+      <div class="label">Canonical Schema</div>
+      <div class="hint" style="margin-top:0;margin-bottom:12px;">JSON template extracted from every doc. Use null for fields to fill. Edit freely.</div>
+      <textarea id="schemaJson" spellcheck="false" style="width:100%;min-height:280px;resize:vertical;font-family:'Spline Sans Mono',monospace;font-size:12px;line-height:1.5;padding:10px 12px;tab-size:2;"></textarea>
+      <div id="schemaErr" class="hint" style="color:var(--red);margin-top:6px;display:none;"></div>
+    </div>
+
+    <div class="block">
+      <div class="label">Concurrency</div>
+      <select id="concurrency">
+        <option value="1">1 worker (safe, default)</option>
+        <option value="2">2 workers (experimental)</option>
+      </select>
+      <div class="hint">One GPU per tab. Extra workers help overlap file I/O, but true parallel inference is GPU-bound. Start with 1.</div>
+    </div>
+  </aside>
+
+  <!-- MAIN -->
+  <main class="main">
+    <div class="tabs">
+      <button class="tab active" id="tabExtract" data-view="extract">Extract</button>
+      <button class="tab" id="tabReview" data-view="review">Review <span class="count" id="reviewCount"></span></button>
+    </div>
+
+    <!-- Workspace bar (shared) -->
+    <div class="ws-bar">
+      <span id="wsStatus">No workspace folder — extractions are kept in memory only.</span>
+      <div class="grow" style="flex:1"></div>
+      <button id="wsBtn">Choose workspace folder…</button>
+    </div>
+
+    <!-- EXTRACT VIEW -->
+    <div class="view active" id="viewExtract">
+      <div class="dropzone" id="dropzone">
+        <h3>Drop documents here</h3>
+        <div>.pdf · .txt · .md · .json · .csv · .html — or click to browse</div>
+        <input type="file" id="fileInput" multiple accept=".pdf,.txt,.md,.json,.csv,.html,.htm,.log" style="display:none;" />
+      </div>
+
+      <div class="bar">
+        <button class="btn-primary" id="runBtn" disabled>Process queue</button>
+        <button id="clearBtn">Clear</button>
+        <button id="exportBtn" disabled>Export JSON</button>
+        <div class="grow"></div>
+        <div class="stat"><b id="statDone">0</b> done · <b id="statQ">0</b> queued · <b id="statFail">0</b> failed</div>
+      </div>
+
+      <div class="queue" id="queue"></div>
+    </div>
+
+    <!-- REVIEW VIEW -->
+    <div class="view" id="viewReview">
+      <div id="reviewList"></div>
+    </div>
+  </main>
+</div>
+
+<!-- The worker is defined inline as a Blob so the whole thing stays one file -->
+<script type="module">
+// ============================================================
+//  GLYPH — local document extractor
+//  Stack: Transformers.js v4 (WebGPU) + Web Worker + queue
+// ============================================================
+
+const MODELS = {
+  "gemma-3-270m": {
+    label: "Gemma 3 270M — tiny & fast",
+    repo: "onnx-community/gemma-3-270m-it-ONNX",
+    dtype: "q4",
+    family: "pipeline",
+    hint: "Smallest. Great for clean, simple docs. Loads in seconds."
+  },
+  "qwen2.5-0.5b": {
+    label: "Qwen2.5 0.5B — balanced",
+    repo: "onnx-community/Qwen2.5-0.5B-Instruct",
+    dtype: "q4f16",
+    family: "pipeline",
+    hint: "Strong instruction-following at a small size. Good default."
+  },
+  "llama-3.2-1b": {
+    label: "Llama 3.2 1B — most accurate (light tier)",
+    repo: "onnx-community/Llama-3.2-1B-Instruct-q4f16",
+    dtype: "q4f16",
+    family: "pipeline",
+    hint: "Best of the lightweight tier for messy docs. ~1GB download."
+  },
+  "gemma-4-e2b": {
+    label: "Gemma 4 E2B — heavy tier (best quality)",
+    repo: "onnx-community/gemma-4-E2B-it-ONNX",
+    dtype: "q4f16",
+    family: "gemma4",
+    hint: "2.3B effective params, ~3GB download/VRAM. Slowest, strongest. Thinking disabled for clean JSON. Use as escalation tier, not for big batches."
+  }
+};
+
+const DEFAULT_SCHEMA = {
+  header: {
+    customer_name: null,
+    po_number: null,
+    po_date: null,
+    requested_date: null,
+    ship_to_location: null,
+    bill_to: null,
+    attention: null,
+    account_number: null,
+    customer_contact: null,
+    payment_terms: null,
+    freight_terms: null,
+    carrier: null,
+    shipping_instructions: null,
+    packing_instructions: null,
+    total_amount: null
+  },
+  line_items: [
+    {
+      item_number: null,
+      vendor_item_number: null,
+      item_description: null,
+      qty_ordered: null,
+      qty_open: null,
+      unit_of_measure: null,
+      unit_price: null,
+      extended_cost: null
+    }
+  ]
+};
+
+// ---------- DOM ----------
+const $ = (id) => document.getElementById(id);
+const els = {
+  gpuDot: $("gpuDot"), gpuText: $("gpuText"),
+  modelSelect: $("modelSelect"), modelDot: $("modelDot"), modelText: $("modelText"),
+  loadBtn: $("loadBtn"), loadProg: $("loadProg"), loadProgWrap: $("loadProgWrap"), modelHint: $("modelHint"),
+  schemaJson: $("schemaJson"), schemaErr: $("schemaErr"),
+  dropzone: $("dropzone"), fileInput: $("fileInput"),
+  runBtn: $("runBtn"), clearBtn: $("clearBtn"), exportBtn: $("exportBtn"),
+  queue: $("queue"), concurrency: $("concurrency"),
+  statDone: $("statDone"), statQ: $("statQ"), statFail: $("statFail"),
+  tabExtract: $("tabExtract"), tabReview: $("tabReview"), reviewCount: $("reviewCount"),
+  viewExtract: $("viewExtract"), viewReview: $("viewReview"), reviewList: $("reviewList"),
+  wsStatus: $("wsStatus"), wsBtn: $("wsBtn")
+};
+
+// ---------- State ----------
+let schema = structuredClone(DEFAULT_SCHEMA);
+let docs = [];            // { id, name, text, status, result, error, file, review }
+let modelReady = false;
+let processing = false;
+let worker = null;
+let nextId = 1;
+
+// Workspace (File System Access API). null until the user picks a folder.
+let rootDir = null;       // FileSystemDirectoryHandle
+let wsDirs = null;        // { extractions, approved, rejected } sub-dir handles
+
+// ---------- WebGPU check ----------
+(async () => {
+  if (!navigator.gpu) {
+    els.gpuDot.className = "dot error";
+    els.gpuText.textContent = "WebGPU unavailable — use Chrome/Edge";
+    return;
+  }
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error("no adapter");
+    els.gpuDot.className = "dot ready";
+    els.gpuText.textContent = "WebGPU ready";
+  } catch {
+    els.gpuDot.className = "dot error";
+    els.gpuText.textContent = "WebGPU blocked";
+  }
+})();
+
+// ---------- Model dropdown ----------
+for (const [id, m] of Object.entries(MODELS)) {
+  const o = document.createElement("option");
+  o.value = id; o.textContent = m.label;
+  els.modelSelect.appendChild(o);
+}
+const refreshHint = () => { els.modelHint.textContent = MODELS[els.modelSelect.value].hint; };
+els.modelSelect.addEventListener("change", refreshHint);
+refreshHint();
+
+// ---------- Schema editor ----------
+function renderSchema() {
+  els.schemaJson.value = JSON.stringify(schema, null, 2);
+}
+// Re-parse on edit; keep `schema` valid, surface parse errors inline.
+els.schemaJson.addEventListener("input", () => {
+  try {
+    schema = JSON.parse(els.schemaJson.value);
+    els.schemaErr.style.display = "none";
+  } catch (err) {
+    els.schemaErr.textContent = "Invalid JSON: " + err.message;
+    els.schemaErr.style.display = "block";
+  }
+});
+renderSchema();
+
+// ---------- File handling ----------
+function readText(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = rej;
+    r.readAsText(file);
+  });
+}
+
+// PDF.js is loaded lazily (only when a PDF is dropped) so text-only batches
+// don't pay the download. The worker is set to the matching CDN build.
+let pdfjsLib = null;
+async function ensurePdfjs() {
+  if (pdfjsLib) return pdfjsLib;
+  pdfjsLib = await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.min.mjs");
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.7.76/build/pdf.worker.min.mjs";
+  return pdfjsLib;
+}
+
+// Extract text PER PAGE (returns an array). Pages are processed separately so
+// big multi-page docs don't blow GPU memory in one giant pass (std::bad_alloc).
+async function extractPdfPages(file) {
+  const lib = await ensurePdfjs();
+  const buf = await file.arrayBuffer();
+  const pdf = await lib.getDocument({ data: buf }).promise;
+  const pages = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const content = await page.getTextContent();
+    pages.push(content.items.map(it => it.str).join(" "));
+  }
+  return pages;
+}
+
+function isPdf(file) {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+}
+
+// Keep each model call small: split any page longer than CHUNK_CHARS so the
+// per-call working memory stays well under the GPU limit.
+const CHUNK_CHARS = 3500;
+function chunkPages(pages) {
+  const out = [];
+  for (const p of (pages || [])) {
+    if (!p) continue;
+    if (p.length <= CHUNK_CHARS) out.push(p);
+    else for (let i = 0; i < p.length; i += CHUNK_CHARS) out.push(p.slice(i, i + CHUNK_CHARS));
+  }
+  return out;
+}
+
+async function addFiles(fileList) {
+  for (const file of fileList) {
+    let rawPages = [], readErr = null;
+    try { rawPages = isPdf(file) ? await extractPdfPages(file) : [await readText(file)]; }
+    catch (err) { rawPages = []; readErr = String(err); }
+    const pages = chunkPages(rawPages);
+    const text = pages.join("\n\n");
+    // Don't feed empty/near-empty text to the model — it produces junk that
+    // looks like a model failure. Surface the real reason instead.
+    const tooShort = !text || text.trim().length < 10;
+    const doc = tooShort
+      ? { id: nextId++, name: file.name, file, pages, text: text || "", status: "failed",
+          partials: [], _chunk: 0, result: null, error: readErr || (isPdf(file)
+            ? "No extractable text — this looks like a scanned/image PDF and needs OCR."
+            : "File is empty or has no readable text."), review: null }
+      : { id: nextId++, name: file.name, file, pages, text, status: "queued",
+          partials: [], _chunk: 0, result: null, error: null, review: null };
+    docs.push(doc);
+    savePdf(doc); // persist every uploaded file to pdfs/ (no-op if no workspace)
+  }
+  renderQueue();
+}
+
+els.dropzone.addEventListener("click", () => els.fileInput.click());
+els.fileInput.addEventListener("change", (e) => addFiles(e.target.files));
+["dragenter","dragover"].forEach(ev =>
+  els.dropzone.addEventListener(ev, (e) => { e.preventDefault(); els.dropzone.classList.add("hot"); }));
+["dragleave","drop"].forEach(ev =>
+  els.dropzone.addEventListener(ev, (e) => { e.preventDefault(); els.dropzone.classList.remove("hot"); }));
+els.dropzone.addEventListener("drop", (e) => addFiles(e.dataTransfer.files));
+
+// ---------- Queue rendering ----------
+function syntaxHighlight(obj) {
+  const json = JSON.stringify(obj, null, 2);
+  return json.replace(/("(\\u[\da-f]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?)/g,
+    (m) => {
+      let cls = "json-num";
+      if (/^"/.test(m)) cls = /:$/.test(m) ? "json-key" : "json-str";
+      else if (/true|false|null/.test(m)) cls = "json-null";
+      return `<span class="${cls}">${m}</span>`;
+    });
+}
+function renderQueue() {
+  els.queue.innerHTML = "";
+  for (const d of docs) {
+    const card = document.createElement("div");
+    card.className = "doc-card";
+    let body = "";
+    if (d.status === "done") body = `<div class="doc-body"><pre>${syntaxHighlight(d.result)}</pre></div>`;
+    else if (d.status === "failed") body = `<div class="doc-body"><pre style="color:var(--red)">${d.error}</pre></div>`;
+    // Show what text was actually extracted from the file, so an all-null or
+    // failed result can be traced to bad/empty input vs. a model miss.
+    const esc = (s) => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+    const chars = (d.text || "").trim().length;
+    const pageCount = (d.pages || []).length;
+    const preview = `<details class="doc-src"><summary>extracted text · ${chars} chars · ${pageCount} page-chunk${pageCount===1?"":"s"}</summary>` +
+      `<pre style="white-space:pre-wrap;max-height:220px;overflow:auto;color:var(--ink-dim);font-size:11px;">` +
+      `${esc((d.text || "").slice(0, 4000)) || "(no text extracted)"}</pre></details>`;
+    // While running, show which page-chunk is in flight.
+    const badgeText = d.status === "processing" && pageCount > 1
+      ? `processing ${Math.min(d._chunk + 1, pageCount)}/${pageCount}`
+      : d.status;
+    card.innerHTML = `
+      <div class="doc-head">
+        <span class="doc-name">${d.name}</span>
+        <span class="badge ${d.status}">${badgeText}</span>
+      </div>${body}${preview}`;
+    els.queue.appendChild(card);
+  }
+  els.statDone.textContent = docs.filter(d => d.status === "done").length;
+  els.statQ.textContent = docs.filter(d => d.status === "queued").length;
+  els.statFail.textContent = docs.filter(d => d.status === "failed").length;
+  els.runBtn.disabled = !modelReady || processing || !docs.some(d => d.status === "queued");
+  els.exportBtn.disabled = !docs.some(d => d.status === "done");
+}
+
+els.clearBtn.addEventListener("click", () => { if (!processing) { docs = []; renderQueue(); updateReviewCount(); } });
+els.exportBtn.addEventListener("click", () => {
+  const out = docs.filter(d => d.status === "done").map(d => ({ _file: d.name, ...d.result }));
+  const blob = new Blob([JSON.stringify(out, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "extractions.json";
+  a.click();
+});
+
+// ============================================================
+//  WORKSPACE (File System Access API) — write to local folders
+// ============================================================
+function baseName(name) { return name.replace(/\.[^.]+$/, ""); }
+
+async function writeFile(dirHandle, filename, data) {
+  const fh = await dirHandle.getFileHandle(filename, { create: true });
+  const w = await fh.createWritable();
+  await w.write(data);
+  await w.close();
+}
+async function removeIfExists(dirHandle, filename) {
+  try { await dirHandle.removeEntry(filename); } catch { /* not there — fine */ }
+}
+
+els.wsBtn.addEventListener("click", async () => {
+  if (!window.showDirectoryPicker) {
+    els.wsStatus.textContent = "This browser can't write local folders. Use Chrome or Edge for the workspace/Review feature.";
+    return;
+  }
+  try {
+    rootDir = await window.showDirectoryPicker({ mode: "readwrite" });
+    // Ensure read/write permission.
+    if ((await rootDir.queryPermission({ mode: "readwrite" })) !== "granted")
+      await rootDir.requestPermission({ mode: "readwrite" });
+    wsDirs = {
+      pdfs:        await rootDir.getDirectoryHandle("pdfs", { create: true }),
+      extractions: await rootDir.getDirectoryHandle("extractions", { create: true }),
+      approved:    await rootDir.getDirectoryHandle("approved", { create: true }),
+      rejected:    await rootDir.getDirectoryHandle("rejected", { create: true }),
+    };
+    // Persist whatever's already in memory: every uploaded file -> pdfs/, every
+    // finished extraction -> extractions/.
+    for (const d of docs) { if (d.file) await savePdf(d); if (d.status === "done") await saveExtraction(d); }
+    // Reload previously-saved pending items from disk into the Review tab.
+    const reloaded = await loadFromWorkspace();
+    els.wsStatus.innerHTML = `Workspace: <b>${rootDir.name}/</b> · uploads→<b>pdfs/</b> · output→<b>extractions/</b> · approve→<b>approved/</b> · reject→<b>rejected/</b>`
+      + (reloaded ? ` · reloaded <b>${reloaded}</b> for review` : "");
+  } catch (err) {
+    if (err && err.name === "AbortError") return; // user cancelled picker
+    els.wsStatus.textContent = "Couldn't open folder: " + (err.message || err);
+  }
+});
+
+// Save the original uploaded file into pdfs/ (the durable source-of-truth copy).
+async function savePdf(doc) {
+  if (!wsDirs || !doc.file) return;
+  try { await writeFile(wsDirs.pdfs, doc.name, doc.file); }
+  catch (err) { console.error("[glyph] savePdf failed", err); }
+}
+
+// Write <name>.json (extraction) into extractions/. Called when a doc finishes.
+async function saveExtraction(doc) {
+  if (!wsDirs || !doc.result) return;
+  try {
+    await savePdf(doc); // ensure the source PDF is alongside, for later review
+    await writeFile(wsDirs.extractions, baseName(doc.name) + ".json",
+      JSON.stringify(doc.result, null, 2));
+    doc.savedTo = "extractions";
+  } catch (err) { console.error("[glyph] saveExtraction failed", err); }
+}
+
+// On (re)opening a workspace, rebuild the Review queue from disk: each
+// extractions/<name>.json is paired with pdfs/<name>.* by filename.
+async function loadFromWorkspace() {
+  if (!wsDirs) return 0;
+  const pdfMap = new Map(); // basename -> { name, handle }
+  for await (const [name, handle] of wsDirs.pdfs.entries())
+    if (handle.kind === "file") pdfMap.set(baseName(name), { name, handle });
+  let loaded = 0;
+  for await (const [name, handle] of wsDirs.extractions.entries()) {
+    if (handle.kind !== "file" || !/\.json$/i.test(name)) continue;
+    const bn = baseName(name);
+    if (docs.some(d => baseName(d.name) === bn && d.status === "done" && !d.review)) continue; // already loaded
+    let result;
+    try { result = JSON.parse(await (await handle.getFile()).text()); } catch { continue; }
+    const pdf = pdfMap.get(bn);
+    let file = null;
+    if (pdf) { try { file = await pdf.handle.getFile(); } catch {} }
+    docs.push({ id: nextId++, name: pdf ? pdf.name : bn, file, pages: [], text: "",
+                status: "done", partials: [], _chunk: 0, result, error: null, review: null });
+    loaded++;
+  }
+  if (loaded) { renderQueue(); updateReviewCount(); }
+  return loaded;
+}
+
+// Move a reviewed doc to approved/ or rejected/: write the original file + its
+// JSON there, then drop the copy from extractions/.
+async function fileReview(doc, verdict) {
+  if (!wsDirs) return false;
+  const dir = verdict === "approved" ? wsDirs.approved : wsDirs.rejected;
+  try {
+    if (doc.file) await writeFile(dir, doc.name, doc.file);          // the original PDF/text
+    await writeFile(dir, baseName(doc.name) + ".json", JSON.stringify(doc.result, null, 2));
+    await removeIfExists(wsDirs.extractions, baseName(doc.name) + ".json");
+    return true;
+  } catch (err) {
+    console.error("[glyph] fileReview failed", err);
+    alert("Could not move file: " + (err.message || err));
+    return false;
+  }
+}
+
+// ============================================================
+//  TABS + REVIEW
+// ============================================================
+let reviewBlobUrls = []; // revoke previous PDF preview URLs to avoid leaks
+
+function switchTab(view) {
+  const review = view === "review";
+  els.tabExtract.classList.toggle("active", !review);
+  els.tabReview.classList.toggle("active", review);
+  els.viewExtract.classList.toggle("active", !review);
+  els.viewReview.classList.toggle("active", review);
+  if (review) renderReview();
+}
+els.tabExtract.addEventListener("click", () => switchTab("extract"));
+els.tabReview.addEventListener("click", () => switchTab("review"));
+
+// Docs awaiting a decision: extracted, not yet approved/rejected.
+function reviewable() { return docs.filter(d => d.status === "done" && !d.review); }
+
+function updateReviewCount() {
+  const n = reviewable().length;
+  els.reviewCount.textContent = n ? "(" + n + ")" : "";
+}
+
+// Render an extraction result as human-readable tables instead of raw JSON:
+// nested objects (e.g. header) -> key/value table; arrays (e.g. line_items) ->
+// a column-per-field table with one row per item.
+function escHtml(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+function cell(v) {
+  if (v == null || v === "") return `<td class="blank">—</td>`;
+  if (typeof v === "object") return `<td>${escHtml(JSON.stringify(v))}</td>`;
+  return `<td>${escHtml(v)}</td>`;
+}
+function renderResultTable(result) {
+  if (!result || typeof result !== "object") return `<div class="tbl-empty">No data</div>`;
+  let html = "";
+  for (const [key, val] of Object.entries(result)) {
+    html += `<div class="tbl-title">${escHtml(key)}</div>`;
+    if (Array.isArray(val)) {
+      if (!val.length) { html += `<div class="tbl-empty">(no rows)</div>`; continue; }
+      const cols = [...new Set(val.flatMap(r => (r && typeof r === "object") ? Object.keys(r) : []))];
+      if (!cols.length) { html += `<div class="tbl-empty">(no rows)</div>`; continue; }
+      html += `<table class="rtbl"><thead><tr>${cols.map(c => `<th>${escHtml(c)}</th>`).join("")}</tr></thead><tbody>`;
+      for (const row of val) html += `<tr>${cols.map(c => cell(row ? row[c] : null)).join("")}</tr>`;
+      html += `</tbody></table>`;
+    } else if (val && typeof val === "object") {
+      html += `<table class="rtbl kv"><tbody>`;
+      for (const [k, v] of Object.entries(val)) html += `<tr><th>${escHtml(k)}</th>${cell(v)}</tr>`;
+      html += `</tbody></table>`;
+    } else {
+      html += `<table class="rtbl kv"><tbody><tr><th>value</th>${cell(val)}</tr></tbody></table>`;
+    }
+  }
+  return html;
+}
+
+function renderReview() {
+  updateReviewCount();
+  reviewBlobUrls.forEach(URL.revokeObjectURL);  // free previous preview URLs
+  reviewBlobUrls = [];
+  const list = reviewable();
+  els.reviewList.innerHTML = "";
+  if (!list.length) {
+    els.reviewList.innerHTML = `<div class="empty-note">Nothing to review yet. Extract some documents in the Extract tab, then come back.</div>`;
+    return;
+  }
+  for (const d of list) {
+    const card = document.createElement("div");
+    card.className = "review-card";
+    const isPdfDoc = d.file && (d.file.type === "application/pdf" || /\.pdf$/i.test(d.name));
+    let pdfPane;
+    if (isPdfDoc) {
+      const url = URL.createObjectURL(d.file);
+      reviewBlobUrls.push(url);
+      pdfPane = `<iframe src="${url}#toolbar=1" title="${d.name}"></iframe>`;
+    } else {
+      pdfPane = `<div class="nopdf"><pre style="white-space:pre-wrap;color:var(--ink-dim);font-size:11px;">${
+        (d.text || "").slice(0, 4000).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))
+      }</pre></div>`;
+    }
+    card.innerHTML = `
+      <div class="review-head">
+        <span class="doc-name">${d.name}</span>
+        <span class="badge done">extracted</span>
+      </div>
+      <div class="review-body">
+        <div class="review-pdf">${pdfPane}</div>
+        <div class="review-json">${renderResultTable(d.result)}</div>
+      </div>
+      <div class="review-actions">
+        <button class="btn-approve" data-approve="${d.id}">✓ Approve</button>
+        <button class="btn-reject" data-reject="${d.id}">✕ Reject</button>
+        <div class="grow" style="flex:1"></div>
+        <span class="hint" style="margin:0;align-self:center;">${wsDirs ? "" : "Pick a workspace folder to save the moved files."}</span>
+      </div>`;
+    els.reviewList.appendChild(card);
+  }
+  els.reviewList.querySelectorAll("[data-approve]").forEach(b =>
+    b.addEventListener("click", () => decide(+b.dataset.approve, "approved")));
+  els.reviewList.querySelectorAll("[data-reject]").forEach(b =>
+    b.addEventListener("click", () => decide(+b.dataset.reject, "rejected")));
+}
+
+async function decide(id, verdict) {
+  const doc = docs.find(d => d.id === id);
+  if (!doc) return;
+  if (wsDirs) {
+    const ok = await fileReview(doc, verdict);
+    if (!ok) return;
+  }
+  doc.review = verdict;            // remove from the review queue
+  renderReview();
+}
+
+// ============================================================
+//  WEB WORKER (inline) — model lives here, off the main thread
+// ============================================================
+const workerCode = `
+// Loaded lazily via dynamic import() so any failure (CSP/eval, bad URL, parse
+// error) is CATCHABLE and reported with a real message — a static top-level
+// import would kill the worker module opaquely (bare onerror Event).
+let pipeline, env, AutoProcessor, AutoTokenizer, Gemma4ForConditionalGeneration;
+// 4.2.0+ is required for Gemma4ForConditionalGeneration (absent in 4.0.0).
+const CDN = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0/+esm";
+async function ensureLib() {
+  if (pipeline) return;
+  const lib = await import(CDN);
+  ({ pipeline, env, AutoProcessor, AutoTokenizer, Gemma4ForConditionalGeneration } = lib);
+  env.allowLocalModels = false;
+}
+
+// Holds whichever model is currently resident in VRAM.
+let current = { repo: null, family: null, generator: null, processor: null, model: null };
+
+async function loadModel(msg) {
+  if (current.repo === msg.repo) return; // already loaded
+  // Free the previous model before loading a new one (VRAM is tight).
+  current = { repo: null, family: null, generator: null, processor: null, model: null };
+
+  // Aggregate bytes across every file transformers.js fetches, so the bar
+  // reflects the whole download — not whichever single file fired last.
+  const files = new Map(); // key -> { loaded, total }
+  const progress = (p) => {
+    self.postMessage({ type: "rawProgress", p }); // debug: see exact event shape in console
+    const key = p.file || p.name || "_";
+    if (p.total) {
+      files.set(key, { loaded: p.loaded || 0, total: p.total });
+    } else if (p.status === "done" && files.has(key)) {
+      const f = files.get(key); files.set(key, { loaded: f.total, total: f.total });
+    }
+    let loaded = 0, total = 0;
+    for (const f of files.values()) { loaded += f.loaded; total += f.total; }
+    // Prefer real byte totals; fall back to the event's own percent if bytes unknown.
+    const pct = total ? Math.round((loaded / total) * 100)
+              : (typeof p.progress === "number" ? Math.round(p.progress) : null);
+    if (pct === null && !total) return;
+    self.postMessage({ type: "loadProgress", pct, loaded, total });
+  };
+
+  if (msg.family === "gemma4") {
+    // We only feed TEXT, so we don't need Gemma 4's multimodal (image+audio)
+    // processor — which transformers.js 4.0.0 can't parse anyway. A plain
+    // tokenizer (shipped in a standard format by the repo) is all we need.
+    const tokenizer = await AutoTokenizer.from_pretrained(msg.repo, { progress_callback: progress });
+    const model = await Gemma4ForConditionalGeneration.from_pretrained(msg.repo, {
+      dtype: msg.dtype, device: "webgpu", progress_callback: progress
+    });
+    current = { repo: msg.repo, family: "gemma4", tokenizer, model };
+  } else {
+    const generator = await pipeline("text-generation", msg.repo, {
+      dtype: msg.dtype, device: "webgpu", progress_callback: progress
+    });
+    current = { repo: msg.repo, family: "pipeline", generator };
+  }
+}
+
+async function runExtract(messages) {
+  if (current.family === "gemma4") {
+    // Gemma 4 (text-only path): tokenizer.apply_chat_template -> generate ->
+    // decode. Thinking disabled so output is clean JSON, no reasoning channel.
+    const inputs = current.tokenizer.apply_chat_template(messages, {
+      enable_thinking: false,
+      add_generation_prompt: true,
+      return_dict: true
+    });
+    const outputs = await current.model.generate({
+      ...inputs, max_new_tokens: 1024, do_sample: false
+    });
+    const decoded = current.tokenizer.batch_decode(
+      outputs.slice(null, [inputs.input_ids.dims.at(-1), null]),
+      { skip_special_tokens: true }
+    );
+    return decoded[0];
+  } else {
+    const out = await current.generator(messages, {
+      max_new_tokens: 1024, do_sample: false, temperature: 0.0
+    });
+    const full = out[0].generated_text;
+    return Array.isArray(full) ? full[full.length - 1].content : full;
+  }
+}
+
+self.onmessage = async (e) => {
+  const msg = e.data;
+  if (msg.type === "load") {
+    try { await ensureLib(); await loadModel(msg); self.postMessage({ type: "loaded" }); }
+    catch (err) { self.postMessage({ type: "loadError", error: (err && (err.stack || err.message)) || String(err) }); }
+    return;
+  }
+  if (msg.type === "extract") {
+    try {
+      const raw = await runExtract(msg.messages);
+      self.postMessage({ type: "result", id: msg.id, raw });
+    } catch (err) {
+      self.postMessage({ type: "extractError", id: msg.id, error: (err && (err.stack || err.message)) || String(err) });
+    }
+  }
+};
+`;
+
+function spinWorker() {
+  const blob = new Blob([workerCode], { type: "text/javascript" });
+  return new Worker(URL.createObjectURL(blob), { type: "module" });
+}
+
+// ---------- Load model ----------
+els.loadBtn.addEventListener("click", () => {
+  const m = MODELS[els.modelSelect.value];
+  modelReady = false;
+  els.modelDot.className = "dot loading";
+  els.modelText.textContent = "downloading & compiling…";
+  els.loadProgWrap.style.display = "block";
+  els.loadBtn.disabled = true;
+
+  if (!worker) {
+    worker = spinWorker();
+    worker.onmessage = handleWorker;
+    // Surface worker-level failures (e.g. the CDN import failing to initialize
+    // the module worker), which otherwise drop the load message silently.
+    worker.onerror = (err) => {
+      els.modelDot.className = "dot error";
+      els.modelText.textContent = "worker error";
+      els.modelHint.textContent = "Worker error: " + (err.message || "module failed to load") +
+        (err.filename ? " @ " + err.filename + ":" + err.lineno : "");
+      els.loadBtn.disabled = false;
+      console.error("[glyph worker error]", err);
+    };
+    worker.onmessageerror = (e) => console.error("[glyph messageerror]", e);
+  }
+  worker.postMessage({ type: "load", repo: m.repo, dtype: m.dtype, family: m.family });
+});
+
+// ---------- Prompt construction ----------
+function buildMessages(text) {
+  const template = JSON.stringify(schema, null, 2);
+  // Feed the full document (all pages) — later pages carry real fields too
+  // (legal entity, supplier site, cost center, etc.), not just the page-1 table.
+  const body = text.slice(0, 16000);
+  const sys =
+`You are a precise document-extraction engine. Read the document below and FILL IN the JSON template with values copied from the document.
+
+Rules:
+- Output ONLY the JSON object — no commentary, markdown, or code fences.
+- Keep exactly the same keys and nesting as the template.
+- For each field, find the matching value IN THE DOCUMENT and put it in. Copy real values (names, numbers, dates) — do NOT leave a field null when the value is present in the document.
+- Use null ONLY when the value is genuinely not in the document.
+- The template shows nulls as PLACEHOLDERS to replace — do not return the template unchanged.
+- For "line_items", output one object PER physical line/row in the document's item table. Repeat the line-item shape as many times as there are rows.
+
+JSON template to fill:
+${template}`;
+  const user =
+`Document:
+"""
+${body}
+"""
+
+Now return the filled-in JSON object, with values taken from the document above.`;
+  return [{ role: "system", content: sys }, { role: "user", content: user }];
+}
+
+function parseJSON(raw) {
+  let s = raw.trim();
+  s = s.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  const start = s.indexOf("{"), end = s.lastIndexOf("}");
+  if (start === -1 || end === -1) throw new Error("No JSON found in model output:\n" + raw.slice(0, 200));
+  return JSON.parse(s.slice(start, end + 1));
+}
+
+// ---------- Merge (combine per-page results into one record) ----------
+function isBlank(v) {
+  if (v == null) return true;
+  if (typeof v === "string") return v.trim() === "" || /^(null|n\/a|none|-)$/i.test(v.trim());
+  if (Array.isArray(v)) return v.every(isBlank);
+  if (typeof v === "object") return Object.values(v).every(isBlank);
+  return false;
+}
+// Build an empty record shaped like the schema: objects keep their keys (null),
+// arrays start empty and get filled with real rows found across pages.
+function emptyFromSchema(s) {
+  const base = {};
+  for (const k of Object.keys(s)) {
+    const v = s[k];
+    if (Array.isArray(v)) base[k] = [];
+    else if (v && typeof v === "object") { base[k] = {}; for (const f of Object.keys(v)) base[k][f] = null; }
+    else base[k] = null;
+  }
+  return base;
+}
+// Merge one page's parsed result into the running record.
+function mergeInto(base, part) {
+  if (!part || typeof part !== "object") return;
+  for (const k of Object.keys(base)) {
+    const pv = part[k];
+    if (pv == null) continue;
+    if (Array.isArray(base[k])) {
+      if (Array.isArray(pv)) for (const row of pv) { if (!isBlank(row)) base[k].push(row); }
+    } else if (base[k] && typeof base[k] === "object") {
+      if (typeof pv === "object") for (const f of Object.keys(base[k])) {
+        if (isBlank(base[k][f]) && !isBlank(pv[f])) base[k][f] = pv[f];
+      }
+    } else if (isBlank(base[k]) && !isBlank(pv)) {
+      base[k] = pv;
+    }
+  }
+}
+function finalizeDoc(doc) {
+  const base = emptyFromSchema(schema);
+  for (const p of doc.partials) if (p && !p.__error) mergeInto(base, p);
+  // Dedupe identical line-item rows that the same table might yield twice.
+  for (const k of Object.keys(base)) {
+    if (Array.isArray(base[k])) {
+      const seen = new Set();
+      base[k] = base[k].filter(r => { const key = JSON.stringify(r); if (seen.has(key)) return false; seen.add(key); return true; });
+    }
+  }
+  doc.result = base;
+  const allFailed = doc.partials.length && doc.partials.every(p => !p || p.__error);
+  doc.status = allFailed ? "failed" : "done";
+  if (allFailed) doc.error = "All pages failed:\n" + doc.partials.map((p,i) => `  page ${i+1}: ${(p&&p.__error)||"no result"}`).join("\n");
+  else { saveExtraction(doc); updateReviewCount(); } // persist to extractions/ + bump Review badge
+}
+
+// ---------- Queue processor (one page-chunk at a time, strictly serial) ----------
+function processNext() {
+  // Continue a doc that still has pages left, else start the next queued doc.
+  let doc = docs.find(d => d.status === "processing" && d._chunk < d.pages.length);
+  if (!doc) {
+    const queued = docs.find(d => d.status === "queued");
+    if (!queued) { processing = false; renderQueue(); return; }
+    queued.status = "processing"; queued.partials = []; queued._chunk = 0;
+    doc = queued;
+  }
+  renderQueue();
+  worker.postMessage({ type: "extract", id: doc.id, messages: buildMessages(doc.pages[doc._chunk]) });
+}
+
+els.runBtn.addEventListener("click", () => {
+  if (!modelReady || processing) return;
+  processing = true;
+  renderQueue();
+  processNext();
+});
+
+// Translate cryptic runtime errors into a plain-language explanation, while
+// keeping the raw text so it can be pasted for debugging.
+function explainError(raw) {
+  const s = String(raw || "");
+  let hint = "";
+  if (/bad_alloc|out of memory|oom|failed to allocate/i.test(s))
+    hint = "OUT OF GPU MEMORY — this model is too big for this machine's GPU/tab. Try a smaller model (Qwen 0.5B or Gemma 3 270M).";
+  else if (/mapAsync|buffer is invalid|previous error|webgpu/i.test(s))
+    hint = "WEBGPU RUNTIME ERROR — the GPU backend hit an internal error (often follows an out-of-memory). Try a smaller model or reload the page.";
+  else if (/eval|unsafe-eval|Content Security Policy|CSP/i.test(s))
+    hint = "BLOCKED BY SECURITY POLICY (eval) — a browser/extension CSP is blocking the AI engine. Try an Incognito window or a different browser.";
+  else if (/No JSON found/i.test(s))
+    hint = "MODEL DID NOT RETURN JSON — it wrote prose instead of a JSON object. Usually means the model is too weak for this schema; try a stronger model.";
+  else if (/Unexpected token|JSON\.parse|in JSON at position/i.test(s))
+    hint = "BROKEN JSON — the model's output wasn't valid JSON (often cut off). Try a stronger model.";
+  else if (/Failed to fetch|NetworkError|ERR_|load.*module|import/i.test(s))
+    hint = "DOWNLOAD/IMPORT FAILED — couldn't fetch the model or library. Check your internet connection and reload.";
+  else if (/is not a function|undefined is not|Cannot read prop/i.test(s))
+    hint = "CODE/LIBRARY MISMATCH — the model's code path hit an unexpected library API (e.g. this model isn't supported by this transformers.js version).";
+  return hint ? hint + "\n\n--- raw error ---\n" + s : s;
+}
+
+// ---------- Worker message handling ----------
+function handleWorker(e) {
+  const msg = e.data;
+  switch (msg.type) {
+    case "rawProgress":
+      console.log("[glyph progress]", msg.p);
+      // Surface the raw event on-page so progress is visible without DevTools.
+      els.modelHint.textContent = "evt: " + JSON.stringify(msg.p);
+      break;
+    case "loadProgress": {
+      if (msg.pct != null) els.loadProg.style.width = msg.pct + "%";
+      const mb = (b) => (b / 1048576).toFixed(1);
+      els.modelText.textContent = msg.total
+        ? `Downloading ${mb(msg.loaded)} / ${mb(msg.total)} MB (${msg.pct}%)`
+        : (msg.pct != null ? `Downloading… ${msg.pct}%` : "Downloading…");
+      break;
+    }
+    case "loaded":
+      modelReady = true;
+      els.modelDot.className = "dot ready";
+      els.modelText.textContent = MODELS[els.modelSelect.value].label.split("—")[0].trim() + " ready";
+      els.loadProgWrap.style.display = "none";
+      els.loadBtn.disabled = false;
+      els.loadBtn.textContent = "Reload / switch model";
+      renderQueue();
+      break;
+    case "loadError": {
+      els.modelDot.className = "dot error";
+      els.modelText.textContent = "load failed";
+      const model = MODELS[els.modelSelect.value]?.label || els.modelSelect.value;
+      const full = "LOAD FAILED — model: " + model + "\n\n" + explainError(msg.error);
+      els.modelHint.style.whiteSpace = "pre-wrap";
+      els.modelHint.textContent = full;
+      els.loadBtn.disabled = false;
+      console.error("[glyph loadError]\n" + full);
+      break;
+    }
+    case "result": {
+      // One page-chunk came back. Parse it, stash as a partial, advance.
+      const doc = docs.find(d => d.id === msg.id);
+      let parsed;
+      try { parsed = parseJSON(msg.raw); }
+      catch (err) { parsed = { __error: explainError(err) + "\n--- model output ---\n" + String(msg.raw || "").slice(0, 600) }; }
+      doc.partials[doc._chunk] = parsed;
+      doc._chunk++;
+      if (doc._chunk >= doc.pages.length) finalizeDoc(doc); // all pages done → merge
+      renderQueue();
+      processNext();
+      break;
+    }
+    case "extractError": {
+      // A page failed (e.g. OOM). Record it and keep going — other pages may
+      // still succeed and contribute to the merged result.
+      const doc = docs.find(d => d.id === msg.id);
+      doc.partials[doc._chunk] = { __error: explainError(msg.error) };
+      console.error("[glyph extractError] page " + (doc._chunk + 1) + "\n" + doc.partials[doc._chunk].__error);
+      doc._chunk++;
+      if (doc._chunk >= doc.pages.length) finalizeDoc(doc);
+      renderQueue();
+      processNext();
+      break;
+    }
+  }
+}
+</script>
+</body>
+</html>
